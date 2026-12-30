@@ -37,7 +37,7 @@ At the end the script prints how many announcements fell under each `status`.
 
 The SEC asks automated clients to identify themselves with a name and an email address and to stay under 10 requests per second. The script sends the User-Agent you give it, waits between requests and caches the filing lists on disk, so a second run makes no new requests.
 
-Python 3.9 or newer, standard library only, on Linux, macOS and Windows. Python on Windows has no time-zone database of its own; there the script converts the acceptance times by the United States daylight-saving rules in force since 1987 (with the `tzdata` package installed, the database is used as elsewhere).
+Python 3.9 or newer, standard library only. Python on Windows has no time-zone database of its own; there the script converts the acceptance times by the United States daylight-saving rules in force since 1987 (with the `tzdata` package installed, the database is used as elsewhere).
 
 ## Next step
 
