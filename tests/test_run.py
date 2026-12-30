@@ -102,3 +102,37 @@ def test_the_user_agent_and_the_columns_are_required(site, tmp_path):
         link_8k.run(args)
     assert str(stopped.value) == "the input needs the columns cik and date"
     assert site.asked == []
+
+
+@pytest.mark.parametrize(
+    "row, said",
+    [
+        ("CIK0000320193,2019-01-29", "the cik 'CIK0000320193' is not a number (write 320193, not CIK0000320193)"),
+        (",2019-01-29", "the cik '' is not a number"),
+        ("320193,29/01/2019", "the date '29/01/2019' is not YYYY-MM-DD"),
+        ("320193,", "the date '' is not YYYY-MM-DD"),
+        ("320193", "the date None is not YYYY-MM-DD"),
+    ],
+)
+def test_a_line_that_cannot_be_read_is_named_before_anything_is_asked(site, tmp_path, row, said):
+    args = arguments(tmp_path, ["cik,date", "320193,2019-01-29", row])
+    with pytest.raises(SystemExit) as stopped:
+        link_8k.run(args)
+    assert str(stopped.value).startswith(f"line 3 of {args.input}: ") and said in str(stopped.value)
+    assert site.asked == [] and not os.path.exists(args.out)
+
+
+def test_a_refusal_by_edgar_ends_in_one_line_after_five_attempts(site, tmp_path, monkeypatch):
+    import urllib.error
+
+    def refused(request, timeout=None):
+        site.asked.append(request.full_url)
+        raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", None, None)
+
+    monkeypatch.setattr(link_8k.urllib.request, "urlopen", refused)
+    args = arguments(tmp_path, ["cik,date", "320193,2019-01-29"])
+    with pytest.raises(SystemExit) as stopped:
+        link_8k.run(args)
+    assert str(stopped.value).startswith("could not retrieve https://data.sec.gov/submissions/CIK0000320193.json after five attempts.")
+    assert "check --user-agent" in str(stopped.value)
+    assert len(site.asked) == 5

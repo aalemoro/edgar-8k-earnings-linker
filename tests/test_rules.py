@@ -79,3 +79,50 @@ def test_an_acceptance_stamp_becomes_new_york_time(stamp, local, flag):
 def test_a_stamp_without_a_zone_is_read_as_utc_and_a_missing_one_gives_nothing():
     assert link_8k.timing_of("2019-01-29T21:30:40") == ("2019-01-29 16:30", "after market close")
     assert link_8k.timing_of("") == ("", "")
+
+
+def test_the_filings_of_the_day_are_counted_the_same_way_with_and_without_item_202():
+    # An 8-K and an amendment on one day, neither with item 2.02: both are filings of that day.
+    filings = [
+        filing("plain", "8-K", "2023-08-01", "7.01", "2023-08-01T12:00:00.000Z"),
+        filing("amendment", "8-K/A", "2023-08-01", "9.01", "2023-08-01T13:00:00.000Z"),
+    ]
+    record = link_8k.link(filings, 1, date(2023, 8, 1))
+    assert (record["accession"], record["status"], record["n_8k_same_day"]) == ("plain", "8-K at the date without item 2.02", 2)
+    with_item = [filing("plain", "8-K", "2023-08-01", "2.02", "2023-08-01T12:00:00.000Z"), filings[1]]
+    assert link_8k.link(with_item, 1, date(2023, 8, 1))["n_8k_same_day"] == 2
+
+
+# Without a time-zone database (Windows without the tzdata package) the script applies the rules itself.
+
+
+def test_without_a_zone_database_the_stamps_convert_the_same(monkeypatch):
+    monkeypatch.setattr(link_8k, "NEW_YORK", None)
+    assert link_8k.timing_of("2015-04-30T20:05:00.000Z") == ("2015-04-30 16:05", "after market close")
+    assert link_8k.timing_of("2015-11-02T15:00:00.000Z") == ("2015-11-02 10:00", "during market hours")
+    assert link_8k.timing_of("2021-03-14T06:59:00.000Z")[0] == "2021-03-14 01:59"
+    assert link_8k.timing_of("2021-03-14T07:00:00.000Z")[0] == "2021-03-14 03:00"
+    assert link_8k.timing_of("2021-11-07T05:59:00.000Z")[0] == "2021-11-07 01:59"
+    assert link_8k.timing_of("2021-11-07T06:00:00.000Z")[0] == "2021-11-07 01:00"
+    assert link_8k.timing_of("2006-04-03T13:00:00.000Z")[0] == "2006-04-03 09:00"
+    assert link_8k.timing_of("2006-03-20T13:00:00.000Z")[0] == "2006-03-20 08:00"
+    assert link_8k.timing_of("2006-10-29T05:59:00.000Z")[0] == "2006-10-29 01:59"
+    assert link_8k.timing_of("2006-10-29T06:00:00.000Z")[0] == "2006-10-29 01:00"
+
+
+def test_the_rules_agree_with_the_zone_database_for_every_hour_since_edgar_went_electronic(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    zoneinfo = pytest.importorskip("zoneinfo")
+    try:
+        database = zoneinfo.ZoneInfo("America/New_York")
+    except Exception:
+        pytest.skip("no time-zone database on this machine")
+    monkeypatch.setattr(link_8k, "NEW_YORK", None)
+    moment, end, step = datetime(1993, 1, 1, tzinfo=timezone.utc), datetime(2031, 1, 1, tzinfo=timezone.utc), timedelta(hours=1)
+    while moment < end:
+        by_rule, by_database = link_8k.new_york_time(moment), moment.astimezone(database)
+        assert (by_rule.year, by_rule.month, by_rule.day, by_rule.hour) == (
+            by_database.year, by_database.month, by_database.day, by_database.hour,
+        ), moment  # fmt: skip
+        moment += step

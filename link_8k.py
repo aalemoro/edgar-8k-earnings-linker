@@ -28,7 +28,10 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 SUB = "https://data.sec.gov/submissions/"
-NEW_YORK = ZoneInfo("America/New_York")
+try:
+    NEW_YORK = ZoneInfo("America/New_York")
+except Exception:      # Windows has no time-zone database of its own: without the tzdata package, use the rules below
+    NEW_YORK = None
 WINDOW = (-2, 6)                               # days relative to the announcement date
 LAGS = (0, 1, 2, 3, 4, 5, 6, -1, -2)           # order in which the days are tried
 OUT_COLS = ["status", "accession", "form", "filing_date", "days_to_filing", "items", "accepted_et",
@@ -68,6 +71,32 @@ class Edgar:
         raise RuntimeError("could not retrieve " + url)
 
 
+def _nth_sunday(year, month, n):
+    """The n-th Sunday of a month; n = -1 is the last one."""
+    if n > 0:
+        first = date(year, month, 1)
+        return first + timedelta(days=(6 - first.weekday()) % 7 + 7 * (n - 1))
+    last = date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1)
+    return last - timedelta(days=(last.weekday() + 1) % 7)
+
+
+def new_york_time(t):
+    """A time with a zone as New York wall-clock time.
+
+    With a time-zone database this is the database's answer. Without one (Windows, unless the tzdata
+    package is installed) it follows the United States rules in force since 1987, which covers every
+    electronic filing on EDGAR: daylight time from the second Sunday of March to the first Sunday of
+    November since 2007, from the first Sunday of April to the last Sunday of October before, changing
+    at 2:00 local time."""
+    if NEW_YORK is not None:
+        return t.astimezone(NEW_YORK)
+    t = t.astimezone(timezone.utc)
+    begins, ends = ((3, 2), (11, 1)) if t.year >= 2007 else ((4, 1), (10, -1))
+    start = datetime.combine(_nth_sunday(t.year, *begins), datetime.min.time(), timezone.utc) + timedelta(hours=7)
+    end = datetime.combine(_nth_sunday(t.year, *ends), datetime.min.time(), timezone.utc) + timedelta(hours=6)
+    return t + timedelta(hours=-4 if start <= t < end else -5)
+
+
 def timing_of(accepted):
     """Acceptance stamp of the submissions API (UTC) -> ('YYYY-MM-DD HH:MM' New York time, flag)."""
     if not accepted:
@@ -75,7 +104,7 @@ def timing_of(accepted):
     t = datetime.fromisoformat(accepted.replace("Z", "+00:00"))
     if t.tzinfo is None:
         t = t.replace(tzinfo=timezone.utc)
-    et = t.astimezone(NEW_YORK)
+    et = new_york_time(t)
     minutes = et.hour * 60 + et.minute
     flag = "before market open" if minutes < 570 else "during market hours" if minutes < 960 else "after market close"
     return et.strftime("%Y-%m-%d %H:%M"), flag
@@ -119,7 +148,7 @@ def choose(filings, day):
     for lag in (0, 1):
         s = [f for l, f in near if l == lag and f["form"] == "8-K"]
         if s:
-            return lag, s[0], len(s), False
+            return lag, s[0], sum(1 for l, f in near if l == lag), False
     return None
 
 
@@ -159,12 +188,25 @@ def run(args):
         rows = list(csv.DictReader(f))
     if not rows or "cik" not in rows[0] or "date" not in rows[0]:
         sys.exit("the input needs the columns cik and date")
-    days = [date.fromisoformat(r["date"][:10]) for r in rows]
+    days = []
+    for line, r in enumerate(rows, 2):
+        try:
+            days.append(date.fromisoformat((r["date"] or "")[:10]))
+        except ValueError:
+            sys.exit(f"line {line} of {args.input}: the date {r['date']!r} is not YYYY-MM-DD")
+        try:
+            int(r["cik"])
+        except (TypeError, ValueError):
+            sys.exit(f"line {line} of {args.input}: the cik {r['cik']!r} is not a number (write 320193, not CIK0000320193)")
     lo = (min(days) + timedelta(days=WINDOW[0] - 5)).isoformat()
     hi = (max(days) + timedelta(days=WINDOW[1] + 5)).isoformat()
     ed, by_cik = Edgar(args.user_agent, args.cache), {}
     for n, cik in enumerate(sorted({int(r["cik"]) for r in rows}), 1):
-        by_cik[cik] = filings_8k(ed, cik, lo, hi)
+        try:
+            by_cik[cik] = filings_8k(ed, cik, lo, hi)
+        except RuntimeError as error:
+            sys.exit(f"{error} after five attempts. EDGAR refuses clients that do not identify themselves or that ask "
+                     "too fast: check --user-agent and try again later; what was read so far is in the cache")
         if n % 100 == 0:
             print(n, "firms read,", ed.requests, "requests", file=sys.stderr, flush=True)
     cols = list(rows[0].keys()) + [c for c in OUT_COLS if c not in rows[0]]
